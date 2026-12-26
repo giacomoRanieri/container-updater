@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"container-updater/backend/internal/config"
 	"container-updater/backend/internal/db"
@@ -18,9 +19,12 @@ import (
 var GlobalScheduler *MonitorScheduler
 
 type MonitorScheduler struct {
-	cron         *cron.Cron
-	dockerClient *docker.DockerClient
-	k8sClient    *k8s.K8sClient
+	cron                *cron.Cron
+	dockerClient        *docker.DockerClient
+	k8sClient           *k8s.K8sClient
+	listDockerWorkloads func(ctx context.Context) ([]*db.Workload, error)
+	listK8sWorkloads    func(ctx context.Context) ([]*db.Workload, error)
+	checkWorkload       func(ctx context.Context, w *db.Workload) (bool, error)
 }
 
 func NewMonitorScheduler() (*MonitorScheduler, error) {
@@ -67,16 +71,27 @@ func (s *MonitorScheduler) Stop() {
 	}
 }
 
-// RunCheck executes a full scan of Docker and Kubernetes workloads
+// RunCheck executes a full scan of Docker and Kubernetes workloads and reconciles
+// previously stored workloads that are no longer discovered as inactive (soft-hide).
 func (s *MonitorScheduler) RunCheck(ctx context.Context) {
 	logger.Log.Info("Scheduled workload check sequence started...")
 
 	var detectedWorkloads []*db.Workload
+	var dockerScanned, k8sScanned bool
+	var dockerActiveIDs, k8sActiveIDs []string
 
 	// 1. Scan Docker containers
-	if s.dockerClient != nil {
-		dockerWorkloads, err := s.dockerClient.ListMonitoredContainers(ctx)
+	if s.listDockerWorkloads != nil || s.dockerClient != nil {
+		listFn := s.listDockerWorkloads
+		if listFn == nil {
+			listFn = s.dockerClient.ListMonitoredContainers
+		}
+		dockerWorkloads, err := listFn(ctx)
 		if err == nil {
+			dockerScanned = true
+			for _, w := range dockerWorkloads {
+				dockerActiveIDs = append(dockerActiveIDs, w.ID)
+			}
 			detectedWorkloads = append(detectedWorkloads, dockerWorkloads...)
 		} else {
 			logger.Log.Error("Docker scan failed", "error", err)
@@ -84,16 +99,31 @@ func (s *MonitorScheduler) RunCheck(ctx context.Context) {
 	}
 
 	// 2. Scan Kubernetes workloads
-	if s.k8sClient != nil {
-		k8sWorkloads, err := s.k8sClient.ListMonitoredWorkloads(ctx)
+	if s.listK8sWorkloads != nil || s.k8sClient != nil {
+		listFn := s.listK8sWorkloads
+		if listFn == nil {
+			listFn = s.k8sClient.ListMonitoredWorkloads
+		}
+		k8sWorkloads, err := listFn(ctx)
 		if err == nil {
+			k8sScanned = true
+			for _, w := range k8sWorkloads {
+				k8sActiveIDs = append(k8sActiveIDs, w.ID)
+			}
 			detectedWorkloads = append(detectedWorkloads, k8sWorkloads...)
 		} else {
 			logger.Log.Error("Kubernetes scan failed", "error", err)
 		}
 	}
 
-	// 3. Process each workload
+	checkFn := s.checkWorkload
+	if checkFn == nil {
+		checkFn = func(ctx context.Context, w *db.Workload) (bool, error) {
+			return CheckWorkloadUpdate(ctx, s.dockerClient, w)
+		}
+	}
+
+	// 3. Process each discovered workload (and auto-reactivate if previously hidden)
 	for _, w := range detectedWorkloads {
 		// Read existing state from database if present
 		existing, err := db.GetWorkload(w.ID)
@@ -102,19 +132,25 @@ func (s *MonitorScheduler) RunCheck(ctx context.Context) {
 			continue
 		}
 
+		w.Active = true
+		w.RemovedAt = nil
+
 		if existing != nil {
 			// Retain fields like last updated
 			w.LastUpdatedAt = existing.LastUpdatedAt
+			if !existing.Active {
+				logger.Log.Info("Re-activated previously inactive workload", "id", w.ID, "name", w.Name)
+			}
 		}
 
 		// Run comparison check against registry
-		isNewUpdate, err := CheckWorkloadUpdate(ctx, s.dockerClient, w)
+		isNewUpdate, err := checkFn(ctx, w)
 		if err != nil {
 			logger.Log.Error("registry check failed for workload", "name", w.Name, "error", err)
 			w.UpdateStatus = "failed"
 		} else if isNewUpdate {
 			// Notify if update newly detected or target image changed
-			if existing == nil || existing.UpdateStatus != "update_available" || !stringPtrEqual(existing.NewImage, w.NewImage) {
+			if existing == nil || !existing.Active || existing.UpdateStatus != "update_available" || !stringPtrEqual(existing.NewImage, w.NewImage) {
 				logger.Log.Info("new update detected, preparing notification...", "workload", w.Name)
 				s.notifyUpdate(ctx, w)
 			}
@@ -123,6 +159,25 @@ func (s *MonitorScheduler) RunCheck(ctx context.Context) {
 		// Save/persist to DB
 		if err := db.SaveWorkload(w); err != nil {
 			logger.Log.Error("failed to save workload details to DB", "id", w.ID, "error", err)
+		}
+	}
+
+	// 4. Reconcile missing workloads per successfully scanned orchestrator (soft-hide)
+	reconciledAt := time.Now()
+	if dockerScanned {
+		deactivated, err := db.DeactivateMissingWorkloads("compose", dockerActiveIDs, reconciledAt)
+		if err != nil {
+			logger.Log.Error("failed to deactivate missing Docker workloads", "error", err)
+		} else if deactivated > 0 {
+			logger.Log.Info("Deactivated missing Docker workloads", "count", deactivated)
+		}
+	}
+	if k8sScanned {
+		deactivated, err := db.DeactivateMissingWorkloads("kubernetes", k8sActiveIDs, reconciledAt)
+		if err != nil {
+			logger.Log.Error("failed to deactivate missing Kubernetes workloads", "error", err)
+		} else if deactivated > 0 {
+			logger.Log.Info("Deactivated missing Kubernetes workloads", "count", deactivated)
 		}
 	}
 

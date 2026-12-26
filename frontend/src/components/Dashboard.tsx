@@ -5,24 +5,39 @@ import WorkloadItem from "./WorkloadItem";
 interface DashboardProps {
   workloads: Workload[];
   onTriggerUpdate: (id: string) => void;
+  onViewHistory: (workload: Workload) => void;
   isChecking: boolean;
   onManualCheck: () => void;
+  showInactive: boolean;
+  onToggleShowInactive: (show: boolean) => void;
   jobProgress?: Record<string, { percent?: number; message?: string; podStatus?: string }>;
 }
 
 export default function Dashboard({
   workloads,
   onTriggerUpdate,
+  onViewHistory,
   isChecking,
   onManualCheck,
+  showInactive,
+  onToggleShowInactive,
   jobProgress = {},
 }: DashboardProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const [orchestratorFilter, setOrchestratorFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
 
+  const handleToggleInactive = (checked: boolean) => {
+    if (!checked && statusFilter === "archived") {
+      setStatusFilter("all");
+    }
+    onToggleShowInactive(checked);
+  };
+
   // Filter logic
   const filteredWorkloads = workloads.filter((w) => {
+    const isArchived = w.active === false;
+
     const matchesSearch =
       w.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       w.current_image.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -33,21 +48,25 @@ export default function Dashboard({
 
     const matchesStatus =
       statusFilter === "all" ||
-      (statusFilter === "update_available" && w.update_status === "update_available") ||
-      (statusFilter === "up_to_date" && w.update_status === "up_to_date") ||
-      (statusFilter === "updating" && w.update_status === "updating") ||
-      (statusFilter === "failed" && w.update_status === "failed");
+      (statusFilter === "archived" && isArchived) ||
+      (!isArchived && statusFilter === "update_available" && w.update_status === "update_available") ||
+      (!isArchived && statusFilter === "up_to_date" && w.update_status === "up_to_date") ||
+      (!isArchived && statusFilter === "updating" && w.update_status === "updating") ||
+      (!isArchived && statusFilter === "failed" && w.update_status === "failed");
 
     return matchesSearch && matchesOrchestrator && matchesStatus;
   });
 
-  const updatesCount = workloads.filter((w) => w.update_status === "update_available").length;
+  const updatesCount = workloads.filter(
+    (w) => w.active !== false && w.update_status === "update_available"
+  ).length;
+  const archivedCount = workloads.filter((w) => w.active === false).length;
 
   return (
     <div className="dashboard-section">
       {/* Search and Filters Bar */}
       <div className="filter-bar glass-card" style={{ marginBottom: "2rem", display: "flex", flexWrap: "wrap", gap: "1rem", alignItems: "center", justifyContent: "space-between" }}>
-        <div style={{ display: "flex", gap: "1rem", flexGrow: 1, flexBasis: "400px" }}>
+        <div style={{ display: "flex", gap: "1rem", flexGrow: 1, flexBasis: "340px" }}>
           <div style={{ position: "relative", width: "100%" }}>
             <input
               type="text"
@@ -66,7 +85,7 @@ export default function Dashboard({
           </div>
         </div>
 
-        <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", alignItems: "center" }}>
           {/* Orchestrator Filter */}
           <select
             className="form-control"
@@ -84,14 +103,25 @@ export default function Dashboard({
             className="form-control"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            style={{ width: "160px" }}
+            style={{ width: "170px" }}
           >
             <option value="all">All Statuses</option>
             <option value="update_available">Update Available ({updatesCount})</option>
             <option value="up_to_date">Up to Date</option>
             <option value="updating">Updating</option>
             <option value="failed">Failed</option>
+            {showInactive && <option value="archived">Archived ({archivedCount})</option>}
           </select>
+
+          {/* Show Archived Toggle */}
+          <label className="filter-toggle" title="Include deleted or disabled workloads">
+            <input
+              type="checkbox"
+              checked={showInactive}
+              onChange={(e) => handleToggleInactive(e.target.checked)}
+            />
+            <span>Show archived</span>
+          </label>
 
           {/* Trigger Scan Button */}
           <button
@@ -136,6 +166,7 @@ export default function Dashboard({
               key={w.id}
               workload={w}
               onTriggerUpdate={onTriggerUpdate}
+              onViewHistory={onViewHistory}
               progress={jobProgress[w.id]}
             />
           ))}

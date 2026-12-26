@@ -4,6 +4,7 @@ import { Workload } from "../services/api";
 interface WorkloadItemProps {
   workload: Workload;
   onTriggerUpdate: (id: string) => void;
+  onViewHistory?: (workload: Workload) => void;
   progress?: {
     percent?: number;
     message?: string;
@@ -21,14 +22,15 @@ function extractImageTag(image: string): string {
   return "latest";
 }
 
-export default function WorkloadItem({ workload, onTriggerUpdate, progress }: WorkloadItemProps) {
-  const isUpdating = workload.update_status === "updating";
+export default function WorkloadItem({ workload, onTriggerUpdate, onViewHistory, progress }: WorkloadItemProps) {
+  const isArchived = workload.active === false;
+  const isUpdating = !isArchived && workload.update_status === "updating";
   const currentTag = extractImageTag(workload.current_image);
   const newTag = workload.new_image ? extractImageTag(workload.new_image) : "latest";
 
   return (
     <div
-      className="glass-card workload-card"
+      className={`glass-card workload-card${isArchived ? " workload-card-archived" : ""}`}
       style={{
         display: "flex",
         flexDirection: "column",
@@ -103,9 +105,15 @@ export default function WorkloadItem({ workload, onTriggerUpdate, progress }: Wo
           </div>
 
           <div style={{ flexShrink: 0 }}>
-            <span className={`status-badge status-${workload.update_status}`}>
-              {workload.update_status.replace("_", " ")}
-            </span>
+            {isArchived ? (
+              <span className="status-badge status-archived" title="Deleted from cluster or monitoring disabled">
+                archived
+              </span>
+            ) : (
+              <span className={`status-badge status-${workload.update_status}`}>
+                {workload.update_status.replace("_", " ")}
+              </span>
+            )}
           </div>
         </div>
 
@@ -175,7 +183,7 @@ export default function WorkloadItem({ workload, onTriggerUpdate, progress }: Wo
             </span>
           </div>
 
-          {workload.update_status === "update_available" && workload.new_digest && (
+          {!isArchived && workload.update_status === "update_available" && workload.new_digest && (
             <div style={{ marginTop: "0.5rem", borderTop: "1px dashed var(--glass-border)", paddingTop: "0.5rem" }}>
               {newTag !== currentTag && (
                 <div style={{ display: "flex", justifyContent: "space-between", color: "var(--color-warning)" }}>
@@ -234,14 +242,47 @@ export default function WorkloadItem({ workload, onTriggerUpdate, progress }: Wo
             marginBottom: "1rem",
           }}
         >
-          <span>Checked: {workload.last_checked_at ? new Date(workload.last_checked_at).toLocaleTimeString() : "Never"}</span>
+          {isArchived && workload.removed_at ? (
+            <span>Archived: {new Date(workload.removed_at).toLocaleString()}</span>
+          ) : (
+            <span>Checked: {workload.last_checked_at ? new Date(workload.last_checked_at).toLocaleTimeString() : "Never"}</span>
+          )}
           {workload.last_updated_at && (
             <span>Updated: {new Date(workload.last_updated_at).toLocaleDateString()}</span>
           )}
         </div>
 
         <div style={{ display: "flex", gap: "0.5rem" }}>
-          {workload.update_status === "update_available" || workload.update_status === "failed" ? (
+          {isArchived ? (
+            onViewHistory ? (
+              <button
+                className="btn btn-secondary"
+                onClick={() => onViewHistory(workload)}
+                style={{ width: "100%", padding: "0.5rem" }}
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  viewBox="0 0 24 24"
+                  style={{ marginRight: "0.25rem" }}
+                >
+                  <path d="M12 8v4l3 3M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                </svg>
+                View Job History
+              </button>
+            ) : (
+              <button
+                className="btn btn-secondary"
+                disabled
+                style={{ width: "100%", padding: "0.5rem", opacity: "0.7" }}
+              >
+                Inactive / Disabled
+              </button>
+            )
+          ) : workload.update_status === "update_available" || workload.update_status === "failed" ? (
             <button
               className="btn btn-primary"
               onClick={() => onTriggerUpdate(workload.id)}

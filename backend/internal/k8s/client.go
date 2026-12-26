@@ -18,7 +18,7 @@ import (
 )
 
 type K8sClient struct {
-	clientset *kubernetes.Clientset
+	clientset kubernetes.Interface
 }
 
 func NewK8sClient() (*K8sClient, error) {
@@ -54,80 +54,83 @@ func (k *K8sClient) ListMonitoredWorkloads(ctx context.Context) ([]*db.Workload,
 
 	// 1. Scan Deployments
 	deploys, err := k.clientset.AppsV1().Deployments("").List(ctx, metav1.ListOptions{})
-	if err == nil {
-		for _, dep := range deploys.Items {
-			if dep.Annotations["container-updater.enable"] != "true" {
-				continue
-			}
-			for _, container := range dep.Spec.Template.Spec.Containers {
-				digest := k.getRunningDigest(ctx, dep.Namespace, "Deployment", dep.Name, container.Name)
-				workloads = append(workloads, &db.Workload{
-					ID:               fmt.Sprintf("k8s:%s:deploy:%s:%s", dep.Namespace, dep.Name, container.Name),
-					Name:             formatWorkloadName(dep.Name, container.Name),
-					NamespaceProject: dep.Namespace,
-					OrchestratorType: "kubernetes",
-					CurrentImage:     container.Image,
-					CurrentDigest:    digest,
-					TrackTag:         resolveTrackTag(dep.Annotations, dep.Spec.Template.Annotations, container.Name),
-					UpdateStatus:     "up_to_date",
-					LastCheckedAt:    &now,
-				})
-			}
-		}
-	} else {
+	if err != nil {
 		logger.Log.Error("failed to list deployments", "error", err)
+		return nil, fmt.Errorf("failed to list deployments: %w", err)
+	}
+	for _, dep := range deploys.Items {
+		if dep.Annotations["container-updater.enable"] != "true" {
+			continue
+		}
+		for _, container := range dep.Spec.Template.Spec.Containers {
+			digest := k.getRunningDigest(ctx, dep.Namespace, "Deployment", dep.Name, container.Name)
+			workloads = append(workloads, &db.Workload{
+				ID:               fmt.Sprintf("k8s:%s:deploy:%s:%s", dep.Namespace, dep.Name, container.Name),
+				Name:             formatWorkloadName(dep.Name, container.Name),
+				NamespaceProject: dep.Namespace,
+				OrchestratorType: "kubernetes",
+				CurrentImage:     container.Image,
+				CurrentDigest:    digest,
+				TrackTag:         resolveTrackTag(dep.Annotations, dep.Spec.Template.Annotations, container.Name),
+				UpdateStatus:     "up_to_date",
+				Active:           true,
+				LastCheckedAt:    &now,
+			})
+		}
 	}
 
 	// 2. Scan StatefulSets
 	stsets, err := k.clientset.AppsV1().StatefulSets("").List(ctx, metav1.ListOptions{})
-	if err == nil {
-		for _, sts := range stsets.Items {
-			if sts.Annotations["container-updater.enable"] != "true" {
-				continue
-			}
-			for _, container := range sts.Spec.Template.Spec.Containers {
-				digest := k.getRunningDigest(ctx, sts.Namespace, "StatefulSet", sts.Name, container.Name)
-				workloads = append(workloads, &db.Workload{
-					ID:               fmt.Sprintf("k8s:%s:sts:%s:%s", sts.Namespace, sts.Name, container.Name),
-					Name:             formatWorkloadName(sts.Name, container.Name),
-					NamespaceProject: sts.Namespace,
-					OrchestratorType: "kubernetes",
-					CurrentImage:     container.Image,
-					CurrentDigest:    digest,
-					TrackTag:         resolveTrackTag(sts.Annotations, sts.Spec.Template.Annotations, container.Name),
-					UpdateStatus:     "up_to_date",
-					LastCheckedAt:    &now,
-				})
-			}
-		}
-	} else {
+	if err != nil {
 		logger.Log.Error("failed to list statefulsets", "error", err)
+		return nil, fmt.Errorf("failed to list statefulsets: %w", err)
+	}
+	for _, sts := range stsets.Items {
+		if sts.Annotations["container-updater.enable"] != "true" {
+			continue
+		}
+		for _, container := range sts.Spec.Template.Spec.Containers {
+			digest := k.getRunningDigest(ctx, sts.Namespace, "StatefulSet", sts.Name, container.Name)
+			workloads = append(workloads, &db.Workload{
+				ID:               fmt.Sprintf("k8s:%s:sts:%s:%s", sts.Namespace, sts.Name, container.Name),
+				Name:             formatWorkloadName(sts.Name, container.Name),
+				NamespaceProject: sts.Namespace,
+				OrchestratorType: "kubernetes",
+				CurrentImage:     container.Image,
+				CurrentDigest:    digest,
+				TrackTag:         resolveTrackTag(sts.Annotations, sts.Spec.Template.Annotations, container.Name),
+				UpdateStatus:     "up_to_date",
+				Active:           true,
+				LastCheckedAt:    &now,
+			})
+		}
 	}
 
 	// 3. Scan DaemonSets
 	dmsets, err := k.clientset.AppsV1().DaemonSets("").List(ctx, metav1.ListOptions{})
-	if err == nil {
-		for _, ds := range dmsets.Items {
-			if ds.Annotations["container-updater.enable"] != "true" {
-				continue
-			}
-			for _, container := range ds.Spec.Template.Spec.Containers {
-				digest := k.getRunningDigest(ctx, ds.Namespace, "DaemonSet", ds.Name, container.Name)
-				workloads = append(workloads, &db.Workload{
-					ID:               fmt.Sprintf("k8s:%s:ds:%s:%s", ds.Namespace, ds.Name, container.Name),
-					Name:             formatWorkloadName(ds.Name, container.Name),
-					NamespaceProject: ds.Namespace,
-					OrchestratorType: "kubernetes",
-					CurrentImage:     container.Image,
-					CurrentDigest:    digest,
-					TrackTag:         resolveTrackTag(ds.Annotations, ds.Spec.Template.Annotations, container.Name),
-					UpdateStatus:     "up_to_date",
-					LastCheckedAt:    &now,
-				})
-			}
-		}
-	} else {
+	if err != nil {
 		logger.Log.Error("failed to list daemonsets", "error", err)
+		return nil, fmt.Errorf("failed to list daemonsets: %w", err)
+	}
+	for _, ds := range dmsets.Items {
+		if ds.Annotations["container-updater.enable"] != "true" {
+			continue
+		}
+		for _, container := range ds.Spec.Template.Spec.Containers {
+			digest := k.getRunningDigest(ctx, ds.Namespace, "DaemonSet", ds.Name, container.Name)
+			workloads = append(workloads, &db.Workload{
+				ID:               fmt.Sprintf("k8s:%s:ds:%s:%s", ds.Namespace, ds.Name, container.Name),
+				Name:             formatWorkloadName(ds.Name, container.Name),
+				NamespaceProject: ds.Namespace,
+				OrchestratorType: "kubernetes",
+				CurrentImage:     container.Image,
+				CurrentDigest:    digest,
+				TrackTag:         resolveTrackTag(ds.Annotations, ds.Spec.Template.Annotations, container.Name),
+				UpdateStatus:     "up_to_date",
+				Active:           true,
+				LastCheckedAt:    &now,
+			})
+		}
 	}
 
 	return workloads, nil

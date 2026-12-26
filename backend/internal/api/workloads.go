@@ -17,13 +17,14 @@ import (
 )
 
 type AuditLogItem struct {
-	ID           string    `json:"id"`
-	WorkloadID   string    `json:"workload_id"`
-	WorkloadName string    `json:"workload_name"`
-	Status       string    `json:"status"`
-	ErrorMessage string    `json:"error_message,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID             string    `json:"id"`
+	WorkloadID     string    `json:"workload_id"`
+	WorkloadName   string    `json:"workload_name"`
+	WorkloadActive bool      `json:"workload_active"`
+	Status         string    `json:"status"`
+	ErrorMessage   string    `json:"error_message,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 type AppStats struct {
@@ -34,7 +35,10 @@ type AppStats struct {
 }
 
 func HandleListWorkloads(w http.ResponseWriter, r *http.Request) {
-	workloads, err := db.ListWorkloads()
+	includeInactiveParam := r.URL.Query().Get("include_inactive")
+	includeInactive := includeInactiveParam == "true" || includeInactiveParam == "1"
+
+	workloads, err := db.ListWorkloadsWithOptions(includeInactive)
 	if err != nil {
 		logger.Log.Error("failed to retrieve workloads from database", "error", err)
 		http.Error(w, "Failed to retrieve workloads", http.StatusInternalServerError)
@@ -197,7 +201,7 @@ func HandleSaveNotification(w http.ResponseWriter, r *http.Request) {
 
 func HandleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 	query := `
-		SELECT j.id, j.workload_id, w.name, j.status, j.error_message, j.created_at, j.updated_at
+		SELECT j.id, j.workload_id, w.name, w.active, j.status, j.error_message, j.created_at, j.updated_at
 		FROM update_jobs j
 		JOIN workloads w ON j.workload_id = w.id
 		ORDER BY j.created_at DESC
@@ -215,7 +219,7 @@ func HandleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		var item AuditLogItem
 		var errMsg sql.NullString
 		err := rows.Scan(
-			&item.ID, &item.WorkloadID, &item.WorkloadName, &item.Status, &errMsg, &item.CreatedAt, &item.UpdatedAt,
+			&item.ID, &item.WorkloadID, &item.WorkloadName, &item.WorkloadActive, &item.Status, &errMsg, &item.CreatedAt, &item.UpdatedAt,
 		)
 		if err != nil {
 			logger.Log.Error("failed to scan audit log row", "error", err)
@@ -239,10 +243,11 @@ func HandleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 func HandleGetStats(w http.ResponseWriter, r *http.Request) {
 	var stats AppStats
 
-	// 1. Get total workloads and updates available
+	// 1. Get total active workloads and updates available
 	queryWorkloads := `
 		SELECT COUNT(*), SUM(CASE WHEN update_status = 'update_available' THEN 1 ELSE 0 END), MAX(last_checked_at)
 		FROM workloads
+		WHERE active = 1
 	`
 	var lastCheckedVal interface{}
 	var total, updates sql.NullInt64

@@ -58,6 +58,8 @@ func createSchemas() error {
 			new_digest TEXT,
 			track_tag TEXT,
 			update_status TEXT NOT NULL DEFAULT 'up_to_date',
+			active BOOLEAN NOT NULL DEFAULT 1,
+			removed_at DATETIME,
 			last_checked_at DATETIME,
 			last_updated_at DATETIME
 		);`,
@@ -106,6 +108,8 @@ func migrateSchemas() error {
 	defer rows.Close()
 
 	hasTrackTag := false
+	hasActive := false
+	hasRemovedAt := false
 	for rows.Next() {
 		var (
 			cid       int
@@ -118,8 +122,13 @@ func migrateSchemas() error {
 		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
 			return err
 		}
-		if name == "track_tag" {
+		switch name {
+		case "track_tag":
 			hasTrackTag = true
+		case "active":
+			hasActive = true
+		case "removed_at":
+			hasRemovedAt = true
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -131,6 +140,20 @@ func migrateSchemas() error {
 			return err
 		}
 		logger.Log.Info("Migrated workloads table to include track_tag column")
+	}
+
+	if !hasActive {
+		if _, err := DB.Exec(`ALTER TABLE workloads ADD COLUMN active BOOLEAN NOT NULL DEFAULT 1;`); err != nil {
+			return err
+		}
+		logger.Log.Info("Migrated workloads table to include active column")
+	}
+
+	if !hasRemovedAt {
+		if _, err := DB.Exec(`ALTER TABLE workloads ADD COLUMN removed_at DATETIME;`); err != nil {
+			return err
+		}
+		logger.Log.Info("Migrated workloads table to include removed_at column")
 	}
 
 	return nil

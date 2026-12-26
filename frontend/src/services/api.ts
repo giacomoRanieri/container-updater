@@ -11,6 +11,8 @@ export interface Workload {
   new_digest?: string;
   track_tag?: string;
   update_status: "up_to_date" | "update_available" | "updating" | "failed";
+  active: boolean;
+  removed_at?: string;
   last_checked_at?: string;
   last_updated_at?: string;
 }
@@ -19,6 +21,7 @@ export interface AuditLogItem {
   id: string;
   workload_id: string;
   workload_name: string;
+  workload_active?: boolean;
   status: "pending" | "in_progress" | "completed" | "failed" | "rolled_back";
   error_message?: string;
   created_at: string;
@@ -89,8 +92,9 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
   return response.json();
 }
 
-export async function fetchWorkloads(): Promise<Workload[]> {
-  return apiRequest<Workload[]>("/api/workloads");
+export async function fetchWorkloads(includeInactive = false): Promise<Workload[]> {
+  const query = includeInactive ? "?include_inactive=true" : "";
+  return apiRequest<Workload[]>(`/api/workloads${query}`);
 }
 
 export async function fetchAuditLogs(): Promise<AuditLogItem[]> {
