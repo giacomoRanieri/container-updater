@@ -31,6 +31,8 @@ export default function Home() {
   });
 
   const [activeTab, setActiveTab] = useState<"workloads" | "logs">("workloads");
+  const [showInactive, setShowInactive] = useState(false);
+  const [auditWorkloadFilter, setAuditWorkloadFilter] = useState<{ id: string; name: string } | null>(null);
   const [isDataLoading, setIsDataLoading] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
 
@@ -54,7 +56,7 @@ export default function Home() {
     setIsDataLoading(true);
     try {
       const [wList, aLogs, appStats] = await Promise.all([
-        fetchWorkloads(),
+        fetchWorkloads(showInactive),
         fetchAuditLogs(),
         fetchStats(),
       ]);
@@ -66,13 +68,13 @@ export default function Home() {
     } finally {
       setIsDataLoading(false);
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, showInactive]);
 
-  // Load data once authenticated
+  // Load data once authenticated or when archived filter changes
   useEffect(() => {
     if (!isAuthenticated) return;
     let active = true;
-    Promise.all([fetchWorkloads(), fetchAuditLogs(), fetchStats()])
+    Promise.all([fetchWorkloads(showInactive), fetchAuditLogs(), fetchStats()])
       .then(([wList, aLogs, appStats]) => {
         if (!active) return;
         setWorkloads(wList);
@@ -85,7 +87,7 @@ export default function Home() {
     return () => {
       active = false;
     };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, showInactive]);
 
   const [jobProgress, setJobProgress] = useState<Record<string, { percent?: number; message?: string; podStatus?: string }>>({});
 
@@ -160,6 +162,11 @@ export default function Home() {
       // Revert workloads list state on failure
       refreshAllData();
     }
+  };
+
+  const handleViewHistory = (workload: Workload) => {
+    setAuditWorkloadFilter({ id: workload.id, name: workload.name });
+    setActiveTab("logs");
   };
 
   // Trigger manual registry scan
@@ -335,8 +342,11 @@ export default function Home() {
           <Dashboard
             workloads={workloads}
             onTriggerUpdate={handleTriggerUpdate}
+            onViewHistory={handleViewHistory}
             isChecking={isScanning}
             onManualCheck={handleManualCheck}
+            showInactive={showInactive}
+            onToggleShowInactive={setShowInactive}
             jobProgress={jobProgress}
           />
         ) : (
@@ -344,6 +354,8 @@ export default function Home() {
             logs={auditLogs}
             onRefresh={refreshAllData}
             isLoading={isDataLoading}
+            workloadFilter={auditWorkloadFilter}
+            onClearFilter={() => setAuditWorkloadFilter(null)}
           />
         )}
 

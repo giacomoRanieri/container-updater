@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -17,6 +18,8 @@ type Workload struct {
 	NewDigest        *string    `json:"new_digest,omitempty"`
 	TrackTag         *string    `json:"track_tag,omitempty"`
 	UpdateStatus     string     `json:"update_status"` // 'up_to_date', 'update_available', 'updating', 'failed'
+	Active           bool       `json:"active"`
+	RemovedAt        *time.Time `json:"removed_at,omitempty"`
 	LastCheckedAt    *time.Time `json:"last_checked_at,omitempty"`
 	LastUpdatedAt    *time.Time `json:"last_updated_at,omitempty"`
 }
@@ -25,8 +28,8 @@ func SaveWorkload(w *Workload) error {
 	query := `
 		INSERT INTO workloads (
 			id, name, namespace_project, orchestrator_type, current_image, current_digest,
-			new_image, new_digest, track_tag, update_status, last_checked_at, last_updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			new_image, new_digest, track_tag, update_status, active, removed_at, last_checked_at, last_updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name,
 			namespace_project=excluded.namespace_project,
@@ -37,19 +40,21 @@ func SaveWorkload(w *Workload) error {
 			new_digest=excluded.new_digest,
 			track_tag=excluded.track_tag,
 			update_status=excluded.update_status,
+			active=excluded.active,
+			removed_at=excluded.removed_at,
 			last_checked_at=excluded.last_checked_at,
 			last_updated_at=excluded.last_updated_at;
 	`
 	_, err := DB.Exec(
 		query,
 		w.ID, w.Name, w.NamespaceProject, w.OrchestratorType, w.CurrentImage, w.CurrentDigest,
-		w.NewImage, w.NewDigest, w.TrackTag, w.UpdateStatus, w.LastCheckedAt, w.LastUpdatedAt,
+		w.NewImage, w.NewDigest, w.TrackTag, w.UpdateStatus, w.Active, w.RemovedAt, w.LastCheckedAt, w.LastUpdatedAt,
 	)
 	return err
 }
 
 const workloadSelectCols = `id, name, namespace_project, orchestrator_type, current_image, current_digest,
-		       new_image, new_digest, track_tag, update_status, last_checked_at, last_updated_at`
+		       new_image, new_digest, track_tag, update_status, active, removed_at, last_checked_at, last_updated_at`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -57,15 +62,18 @@ type rowScanner interface {
 
 func scanWorkload(scanner rowScanner) (*Workload, error) {
 	w := &Workload{}
-	var lastCheckedVal, lastUpdatedVal interface{}
+	var removedAtVal, lastCheckedVal, lastUpdatedVal interface{}
 	err := scanner.Scan(
 		&w.ID, &w.Name, &w.NamespaceProject, &w.OrchestratorType, &w.CurrentImage, &w.CurrentDigest,
-		&w.NewImage, &w.NewDigest, &w.TrackTag, &w.UpdateStatus, &lastCheckedVal, &lastUpdatedVal,
+		&w.NewImage, &w.NewDigest, &w.TrackTag, &w.UpdateStatus, &w.Active, &removedAtVal, &lastCheckedVal, &lastUpdatedVal,
 	)
 	if err != nil {
 		return nil, err
 	}
 
+	if t, err := ParseTime(removedAtVal); err == nil && !t.IsZero() {
+		w.RemovedAt = &t
+	}
 	if t, err := ParseTime(lastCheckedVal); err == nil && !t.IsZero() {
 		w.LastCheckedAt = &t
 	}
@@ -88,7 +96,14 @@ func GetWorkload(id string) (*Workload, error) {
 }
 
 func ListWorkloads() ([]*Workload, error) {
+	return ListWorkloadsWithOptions(false)
+}
+
+func ListWorkloadsWithOptions(includeInactive bool) ([]*Workload, error) {
 	query := `SELECT ` + workloadSelectCols + ` FROM workloads`
+	if !includeInactive {
+		query += ` WHERE active = 1`
+	}
 	rows, err := DB.Query(query)
 	if err != nil {
 		return nil, err
@@ -103,8 +118,34 @@ func ListWorkloads() ([]*Workload, error) {
 		}
 		list = append(list, w)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 
 	return list, nil
+}
+
+// DeactivateMissingWorkloads soft-hides any currently active workload belonging to orchestratorType
+// whose ID was not discovered in the latest scan, preserving workload records and update_jobs history.
+func DeactivateMissingWorkloads(orchestratorType string, activeIDs []string, removedAt time.Time) (int64, error) {
+	args := make([]any, 0, 2+len(activeIDs))
+	args = append(args, removedAt, orchestratorType)
+
+	query := `UPDATE workloads SET active = 0, removed_at = ? WHERE orchestrator_type = ? AND active = 1`
+	if len(activeIDs) > 0 {
+		placeholders := make([]string, len(activeIDs))
+		for i, id := range activeIDs {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		query += ` AND id NOT IN (` + strings.Join(placeholders, ",") + `)`
+	}
+
+	res, err := DB.Exec(query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 func UpdateWorkloadStatus(id string, status string) error {

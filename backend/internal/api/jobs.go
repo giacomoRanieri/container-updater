@@ -45,6 +45,11 @@ func HandleTriggerUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !workload.Active {
+		http.Error(w, "Workload is inactive or disabled and cannot be updated", http.StatusConflict)
+		return
+	}
+
 	// Verify if update is actually available
 	if workload.UpdateStatus != "update_available" && workload.UpdateStatus != "failed" {
 		http.Error(w, "No update available or workload is already updating", http.StatusBadRequest)

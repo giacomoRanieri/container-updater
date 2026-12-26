@@ -103,6 +103,7 @@ func (d *DockerClient) ListMonitoredContainers(ctx context.Context) ([]*db.Workl
 			CurrentDigest:    currentDigest,
 			TrackTag:         resolveDockerTrackTag(c.Labels),
 			UpdateStatus:     status,
+			Active:           true,
 			LastCheckedAt:    &now,
 		})
 	}
